@@ -20,6 +20,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Collections;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -38,6 +41,7 @@ public class DisChatBridge {
 
 	public static String webhookId = "";
 	public static boolean stop = false;
+	public static ScheduledExecutorService presenceUpdater;
 	public static void serverInit() {
 		config = Configuration.getConfig();
 		try {
@@ -79,9 +83,36 @@ public class DisChatBridge {
 					textChannel.sendMessage(DisChatBridge.config.texts.serverStarted).queue();
 				}
 			});
+			LifecycleEvent.SERVER_STARTED.register(server -> {
+				if (jda != null && !config.botGameStatus.isEmpty()
+						&& (config.botGameStatus.contains("%online%") || config.botGameStatus.contains("%max%"))) {
+					presenceUpdater = Executors.newSingleThreadScheduledExecutor(r -> {
+						Thread t = new Thread(r, "DisForge-PresenceUpdater");
+						t.setDaemon(true);
+						return t;
+					});
+					presenceUpdater.scheduleAtFixedRate(() -> {
+						try {
+							if (jda == null) return;
+							int online = server.getPlayerCount();
+							int max = server.getMaxPlayers();
+							String status = config.botGameStatus
+									.replace("%online%", Integer.toString(online))
+									.replace("%max%", Integer.toString(max));
+							jda.getPresence().setActivity(Activity.playing(status));
+						} catch (Throwable t) {
+							LOGGER.warn("Failed to update presence", t);
+						}
+					}, 0, 60, TimeUnit.SECONDS);
+				}
+			});
 			LifecycleEvent.SERVER_STOPPING.register(server -> {
 				if(jda != null){
 					stop = true;
+					if (presenceUpdater != null) {
+						presenceUpdater.shutdownNow();
+						presenceUpdater = null;
+					}
 					textChannel.sendMessage(DisChatBridge.config.texts.serverStopped).queue();
 					try {
 						Thread.sleep(250);
